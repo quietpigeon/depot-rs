@@ -7,7 +7,7 @@ use nom::character::complete::multispace0;
 use nom::character::complete::{multispace1, newline, space1};
 use nom::combinator::{map, opt};
 use nom::multi::separated_list0;
-use nom::sequence::preceded;
+use nom::sequence::{delimited, preceded};
 use nom::{IResult, Parser, multi::separated_list1};
 use ratatui::widgets::ListState;
 use std::collections::HashSet;
@@ -150,6 +150,7 @@ pub struct Krate {
     pub name: String,
     pub version: SemVer,
     pub binaries: Vec<String>,
+    pub url: Option<String>,
     metadata: KrateMetadata,
 }
 
@@ -257,6 +258,12 @@ impl Krate {
         let (s, _) = multispace1(s)?;
         let (s, _) = char('v')(s)?;
         let (s, version) = SemVer::parse(s)?;
+        let (s, url) = opt(preceded(
+            multispace1,
+            delimited(char('('), take_until(")"), char(')')),
+        ))
+        .map(|o| o.map(String::from))
+        .parse(s)?;
         let (s, _) = take_until("\n")(s)?;
         let (s, _) = newline(s)?;
         let (s, binaries) = separated_list1(newline, parse_binary).parse(s)?;
@@ -265,6 +272,7 @@ impl Krate {
             name,
             version,
             binaries,
+            url,
             ..Default::default()
         };
 
@@ -434,6 +442,13 @@ foo v0.1.0:
     uv
     uvx"#;
 
+        let s4 = r#"depot-rs v0.1.0:
+        depot
+        depot-rs
+uv v0.6.16 (https://github.com/astral-sh/uv#43e5a6ef):
+    uv
+    uvx"#;
+
         assert_eq!(
             Krates::parse(s1).unwrap().1,
             Krates(vec![
@@ -468,8 +483,28 @@ foo v0.1.0:
                 name: "uv".to_string(),
                 version: SemVer::parse("0.6.16").unwrap().1,
                 binaries: vec!["uv".to_string(), "uvx".to_string()],
+                url: Some("https://github.com/astral-sh/uv#43e5a6ef".to_string()),
                 ..Default::default()
             },])
+        );
+
+        assert_eq!(
+            Krates::parse(s4).unwrap().1,
+            Krates(vec![
+                Krate {
+                    name: "depot-rs".to_string(),
+                    version: SemVer::parse("0.1.0").unwrap().1,
+                    binaries: vec!["depot".to_string(), "depot-rs".to_string()],
+                    ..Default::default()
+                },
+                Krate {
+                    name: "uv".to_string(),
+                    version: SemVer::parse("0.6.16").unwrap().1,
+                    binaries: vec!["uv".to_string(), "uvx".to_string()],
+                    url: Some("https://github.com/astral-sh/uv#43e5a6ef".to_string()),
+                    ..Default::default()
+                },
+            ])
         );
     }
 
@@ -497,12 +532,27 @@ foo v0.1.0:
         depot-rs
             "#;
 
+        let s5 = r#"depot-rs v0.1.0 (https://github.com/depot-rs/depot#12345):
+        depot
+        "#;
+
         assert_eq!(
             Krate::parse(s1).unwrap().1,
             Krate {
                 name: "depot-rs".to_string(),
                 version: SemVer::parse("0.1.0").unwrap().1,
                 binaries: vec!["depot".to_string(), "depot-rs".to_string()],
+                ..Default::default()
+            }
+        );
+
+        assert_eq!(
+            Krate::parse(s5).unwrap().1,
+            Krate {
+                name: "depot-rs".to_string(),
+                version: SemVer::parse("0.1.0").unwrap().1,
+                binaries: vec!["depot".to_string()],
+                url: Some("https://github.com/depot-rs/depot#12345".to_string()),
                 ..Default::default()
             }
         );
