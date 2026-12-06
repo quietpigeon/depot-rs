@@ -7,7 +7,7 @@ use nom::character::complete::multispace0;
 use nom::character::complete::{multispace1, newline, space1};
 use nom::combinator::{map, opt};
 use nom::multi::separated_list0;
-use nom::sequence::preceded;
+use nom::sequence::{delimited, preceded};
 use nom::{IResult, Parser, multi::separated_list1};
 use ratatui::widgets::ListState;
 use std::collections::HashSet;
@@ -150,6 +150,7 @@ pub struct Krate {
     pub name: String,
     pub version: SemVer,
     pub binaries: Vec<String>,
+    pub url: Option<String>,
     metadata: KrateMetadata,
 }
 
@@ -257,6 +258,12 @@ impl Krate {
         let (s, _) = multispace1(s)?;
         let (s, _) = char('v')(s)?;
         let (s, version) = SemVer::parse(s)?;
+        let (s, url) = opt(preceded(
+            multispace1,
+            delimited(char('('), take_until(")"), char(')')),
+        ))
+        .map(|o| o.map(String::from))
+        .parse(s)?;
         let (s, _) = take_until("\n")(s)?;
         let (s, _) = newline(s)?;
         let (s, binaries) = separated_list1(newline, parse_binary).parse(s)?;
@@ -265,6 +272,7 @@ impl Krate {
             name,
             version,
             binaries,
+            url,
             ..Default::default()
         };
 
@@ -329,6 +337,7 @@ impl KrateInfo {
         let (s, description) = opt(map(take_until("version"), String::from)).parse(s)?;
         let (s, _) = ws(tag("version:")).parse(s)?;
         let (s, latest_version) = opt(SemVer::parse).parse(s)?;
+        let (s, _) = take_until("\n")(s)?;
         let (s, _) = newline(s)?;
         let (s, _) = ws(tag("license:")).parse(s)?;
         let (s, license) = opt(map(take_until("\n"), String::from)).parse(s)?;
@@ -351,8 +360,11 @@ impl KrateInfo {
         ))
         .parse(s)?;
         let (s, _) = multispace0(s)?;
-        let (s, _) = ws(tag("crates.io:")).parse(s)?;
-        let (s, crates_io) = opt(map(take_until("\n"), String::from)).parse(s)?;
+        let (s, crates_io) = opt(map(
+            opt(preceded(ws(tag("crates.io:")), take_until("\n"))),
+            |d| d.unwrap_or("not available").to_string(),
+        ))
+        .parse(s)?;
         let synced = true;
 
         let description = if let Some(d) = description {
@@ -434,6 +446,13 @@ foo v0.1.0:
     uv
     uvx"#;
 
+        let s4 = r#"depot-rs v0.1.0:
+        depot
+        depot-rs
+uv v0.6.16 (https://github.com/astral-sh/uv#43e5a6ef):
+    uv
+    uvx"#;
+
         assert_eq!(
             Krates::parse(s1).unwrap().1,
             Krates(vec![
@@ -468,8 +487,28 @@ foo v0.1.0:
                 name: "uv".to_string(),
                 version: SemVer::parse("0.6.16").unwrap().1,
                 binaries: vec!["uv".to_string(), "uvx".to_string()],
+                url: Some("https://github.com/astral-sh/uv#43e5a6ef".to_string()),
                 ..Default::default()
             },])
+        );
+
+        assert_eq!(
+            Krates::parse(s4).unwrap().1,
+            Krates(vec![
+                Krate {
+                    name: "depot-rs".to_string(),
+                    version: SemVer::parse("0.1.0").unwrap().1,
+                    binaries: vec!["depot".to_string(), "depot-rs".to_string()],
+                    ..Default::default()
+                },
+                Krate {
+                    name: "uv".to_string(),
+                    version: SemVer::parse("0.6.16").unwrap().1,
+                    binaries: vec!["uv".to_string(), "uvx".to_string()],
+                    url: Some("https://github.com/astral-sh/uv#43e5a6ef".to_string()),
+                    ..Default::default()
+                },
+            ])
         );
     }
 
@@ -497,12 +536,42 @@ foo v0.1.0:
         depot-rs
             "#;
 
+        let s5 = r#"depot-rs v0.1.0 (https://github.com/depot-rs/depot#12345):
+        depot
+        "#;
+
+        let s6 = r#"depot-rs v0.1.0 (/home/quietpigeon/repos/depot-rs):
+        depot
+        "#;
+
         assert_eq!(
             Krate::parse(s1).unwrap().1,
             Krate {
                 name: "depot-rs".to_string(),
                 version: SemVer::parse("0.1.0").unwrap().1,
                 binaries: vec!["depot".to_string(), "depot-rs".to_string()],
+                ..Default::default()
+            }
+        );
+
+        assert_eq!(
+            Krate::parse(s5).unwrap().1,
+            Krate {
+                name: "depot-rs".to_string(),
+                version: SemVer::parse("0.1.0").unwrap().1,
+                binaries: vec!["depot".to_string()],
+                url: Some("https://github.com/depot-rs/depot#12345".to_string()),
+                ..Default::default()
+            }
+        );
+
+        assert_eq!(
+            Krate::parse(s6).unwrap().1,
+            Krate {
+                name: "depot-rs".to_string(),
+                version: SemVer::parse("0.1.0").unwrap().1,
+                binaries: vec!["depot".to_string()],
+                url: Some("/home/quietpigeon/repos/depot-rs".to_string()),
                 ..Default::default()
             }
         );
@@ -600,6 +669,35 @@ foo v0.1.0:
                 homepage: Some("https://moreenh.me/pages/projects/cargo-thesaurust".to_string()),
                 repository: Some("https://github.com/quietpigeon/cargo-thesaurust".to_string()),
                 crates_io: Some("https://crates.io/crates/cargo-thesaurust/0.1.2".to_string()),
+                synced: true
+            }
+        )
+    }
+
+    #[test]
+    fn parse_krate_info_no_crates_io() {
+        let output = r#"cargo-thesaurust
+        A terminal-based dictionary app.
+        version: 0.1.2
+        license: MIT
+        rust-version: unknown
+        documentation: https://docs.rs/cargo-thesaurust/0.1.2
+        homepage: https://moreenh.me/pages/projects/cargo-thesaurust
+        repository: https://github.com/quietpigeon/cargo-thesaurust
+        "#;
+
+        assert_eq!(
+            KrateInfo::parse(output).unwrap().1,
+            KrateInfo {
+                tags: Some(Tags(vec![])),
+                description: Some("A terminal-based dictionary app.".to_string()),
+                latest_version: SemVer::new("0.1.2"),
+                license: Some("MIT".to_string()),
+                rust_version: None,
+                documentation: Some("https://docs.rs/cargo-thesaurust/0.1.2".to_string()),
+                homepage: Some("https://moreenh.me/pages/projects/cargo-thesaurust".to_string()),
+                repository: Some("https://github.com/quietpigeon/cargo-thesaurust".to_string()),
+                crates_io: Some("not available".to_string()),
                 synced: true
             }
         )
