@@ -44,7 +44,7 @@ impl Drawable for Start {
         } else {
             let outdated_krate_count = state.depot.outdated_krate_count()?;
             let outdated_crate_str = if outdated_krate_count != 0 {
-                format!("{} crates are outdated.", &outdated_krate_count)
+                format!("{} crates are outdated.", outdated_krate_count)
             } else {
                 "All crates are up-to-date!".to_string()
             };
